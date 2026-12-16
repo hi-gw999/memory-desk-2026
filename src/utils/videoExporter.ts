@@ -223,7 +223,7 @@ export class OfflineMp4Exporter {
 }
 
 /**
- * Built-in 1080p60 WebM Fallback Exporter (pure browser MediaRecorder, zero local FFmpeg required).
+ * Browser video exporter. The recording format follows the browser's supported codecs.
  */
 export class CinemaWebMExporter {
   private offscreen: HTMLCanvasElement;
@@ -252,18 +252,27 @@ export class CinemaWebMExporter {
       onDone(false, '当前浏览器不支持 MediaRecorder，建议使用 OBS 全屏直录。');
       return;
     }
+    if (typeof this.offscreen.captureStream !== 'function') {
+      onDone(false, '当前浏览器不支持录制画布，请换用支持此功能的浏览器。');
+      return;
+    }
 
     const mimeCandidates = [
       'video/webm;codecs=vp9',
       'video/webm;codecs=vp8',
       'video/webm',
+      'video/mp4',
     ];
     const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
 
     this.chunks = [];
-    this.running = true;
-
-    const videoStream = this.offscreen.captureStream(60);
+    let videoStream: MediaStream;
+    try {
+      videoStream = this.offscreen.captureStream(60);
+    } catch (err) {
+      onDone(false, err instanceof Error ? err.message : '无法开始录制画布');
+      return;
+    }
 
     if (audioElement && !audioElement.paused && !audioElement.muted) {
       const capFn = (audioElement as HTMLAudioElement & { captureStream?: () => MediaStream }).captureStream;
@@ -283,46 +292,79 @@ export class CinemaWebMExporter {
         videoBitsPerSecond: 16_000_000,
       });
     } catch (err) {
-      this.running = false;
+      videoStream.getTracks().forEach((track) => track.stop());
       onDone(false, err instanceof Error ? err.message : '无法初始化视频编码器');
       return;
     }
 
-    this.recorder.ondataavailable = (ev) => {
+    const recorder = this.recorder;
+    let completed = false;
+    const complete = (saved: boolean, error?: string) => {
+      if (completed) return;
+      completed = true;
+      cancelAnimationFrame(this.rafId);
+      videoStream.getTracks().forEach((track) => track.stop());
+      this.chunks = [];
+      this.running = false;
+      onDone(saved, error);
+    };
+
+    recorder.ondataavailable = (ev) => {
+      if (completed) return;
       if (ev.data && ev.data.size > 0) {
         this.chunks.push(ev.data);
       }
     };
 
-    this.recorder.onstop = () => {
-      cancelAnimationFrame(this.rafId);
+    recorder.onstop = () => {
+      if (completed) return;
       const shouldSave = this.chunks.length > 0 && !this.aborted;
-      if (shouldSave) {
-        const blob = new Blob(this.chunks, { type: mimeType || 'video/webm' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `memory-desk-2026-1080p60-${Date.now()}.webm`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 6000);
+      try {
+        if (shouldSave) {
+          const actualMimeType = recorder.mimeType || this.chunks[0]?.type || mimeType || 'video/webm';
+          const extension = actualMimeType.split(';')[0].trim() === 'video/mp4' ? 'mp4' : 'webm';
+          const blob = new Blob(this.chunks, { type: actualMimeType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `memory-desk-2026-1080p60-${Date.now()}.${extension}`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 6000);
+        }
+        complete(shouldSave);
+      } catch (err) {
+        complete(false, err instanceof Error ? err.message : '无法保存录制的视频');
       }
-      this.chunks = [];
-      this.running = false;
-      onDone(shouldSave);
     };
 
+    recorder.onerror = () => {
+      this.aborted = true;
+      complete(false, '浏览器录制中断，请重试或换用其他浏览器。');
+    };
+
+    this.running = true;
     this.aborted = false;
-    this.recorder.start(250);
+    try {
+      recorder.start(250);
+    } catch (err) {
+      complete(false, err instanceof Error ? err.message : '无法开始录制视频');
+      return;
+    }
 
     const drawLoop = () => {
       if (!this.running) return;
-      this.ctx.fillStyle = '#050508';
-      this.ctx.fillRect(0, 0, 1920, 1080);
-      drawCoverFit(this.ctx, webglCanvas, 1920, 1080);
-      drawCinemaOverlayOnCanvas(this.ctx, 1920, 1080, getState());
-      this.rafId = requestAnimationFrame(drawLoop);
+      try {
+        this.ctx.fillStyle = '#050508';
+        this.ctx.fillRect(0, 0, 1920, 1080);
+        drawCoverFit(this.ctx, webglCanvas, 1920, 1080);
+        drawCinemaOverlayOnCanvas(this.ctx, 1920, 1080, getState());
+        this.rafId = requestAnimationFrame(drawLoop);
+      } catch (err) {
+        this.aborted = true;
+        complete(false, err instanceof Error ? err.message : '无法绘制录制画面');
+      }
     };
     drawLoop();
   }

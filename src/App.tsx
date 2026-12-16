@@ -302,7 +302,7 @@ export const App: React.FC = () => {
         if (err) {
           flashNotice(`导出失败：${err}`);
         } else if (saved) {
-          flashNotice('1080p60 WebM 短片已生成并开始下载');
+          flashNotice('短片已生成并开始下载');
         }
       },
       audioRef.current,
@@ -311,6 +311,7 @@ export const App: React.FC = () => {
 
   // Support automated one-shot Douyin 1080p60 MP4 + Cover PNG export via ?auto_record=douyin30 or douyin45
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     if (!collection || autoRecordTriggeredRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const mode = params.get('auto_record');
